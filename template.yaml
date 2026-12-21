@@ -1,0 +1,312 @@
+# template.yaml
+#
+# The Maven repository Gabion applications take dev.gabion libraries from:
+# a private S3 bucket served at https://<DomainName>/ by CloudFront, and the
+# roles through which the release workflows of the repositories that build
+# those libraries publish into it. Create the stack in us-east-1: CloudFront
+# takes certificates from that region only.
+#
+# What the bucket guarantees, by its own policy and not by the discipline of
+# whoever publishes:
+#   - a file once written is never written again: every upload must carry
+#     If-None-Match: *, so S3 refuses a key that already exists;
+#   - maven-metadata.xml and its checksums are the only files that change,
+#     and only by a conditional write (If-Match on the ETag the publisher
+#     read, or If-None-Match: * for the first version), so two publications
+#     cannot overwrite each other's list of versions;
+#   - nothing is deleted: object and version deletion is refused to every
+#     principal. Removing a file takes a deliberate change of this policy by
+#     the account's administrator; Object Lock is not used, so that a removal
+#     the law may one day require stays possible;
+#   - versioning keeps every earlier maven-metadata.xml.
+#
+# A release workflow signs in with GitHub's OIDC token, not a stored key, and
+# only when it runs from the main branch of its repository; its role may
+# write only under the paths of its own libraries.
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Maven repository for dev.gabion libraries, served by CloudFront
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: maven.gabion.dev
+    Description: Host name the repository is served at
+  HostedZoneName:
+    Type: String
+    Default: gabion.dev.
+    Description: Route 53 hosted zone the host name lives in, with the trailing dot
+  CertificateArn:
+    Type: String
+    AllowedPattern: "arn:aws:acm:us-east-1:[0-9]{12}:certificate/.+"
+    ConstraintDescription: an ACM certificate in us-east-1 that covers DomainName
+    Description: ACM certificate in us-east-1 covering DomainName (for example *.gabion.dev)
+  BucketName:
+    Type: String
+    Default: gabion-maven-repository
+    Description: Name of the S3 bucket that holds the repository
+  GitHubOrganization:
+    Type: String
+    Default: gabion-dev
+    Description: GitHub organization of the repositories allowed to publish
+
+Resources:
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # CloudFront reads, and may list, so that a missing file is a 404
+          # and not a 403: a build that asks for a version not published yet
+          # is told it does not exist.
+          - Sid: CloudFrontReads
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${Bucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          - Sid: CloudFrontLists
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:ListBucket
+            Resource: !GetAtt Bucket.Arn
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          - Sid: OnlyTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt Bucket.Arn
+              - !Sub "${Bucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+          - Sid: NothingIsDeleted
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: !Sub "${Bucket.Arn}/*"
+          # Every file but the version lists is written once: the upload must
+          # carry If-None-Match: *, and S3 refuses it when the key exists.
+          - Sid: FilesAreWrittenOnce
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            NotResource:
+              - !Sub "${Bucket.Arn}/*maven-metadata.xml"
+              - !Sub "${Bucket.Arn}/*maven-metadata.xml.*"
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
+              Bool:
+                s3:ObjectCreationOperation: "true"
+          # A version list is replaced only over the one its writer read.
+          - Sid: VersionListsChangeConditionally
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource:
+              - !Sub "${Bucket.Arn}/*maven-metadata.xml"
+              - !Sub "${Bucket.Arn}/*maven-metadata.xml.*"
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
+                s3:if-match: "true"
+              Bool:
+                s3:ObjectCreationOperation: "true"
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${BucketName}-origin"
+        Description: CloudFront reads the Maven repository bucket
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "Maven repository ${DomainName}"
+        Aliases:
+          - !Ref DomainName
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_All
+        Origins:
+          - Id: bucket
+            DomainName: !GetAtt Bucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        # Released files never change, so they are cached as long as
+        # CloudFront keeps anything (managed policy CachingOptimized).
+        DefaultCacheBehavior:
+          TargetOriginId: bucket
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        # The version lists change with every release, so they are not
+        # cached at all (managed policy CachingDisabled): a new version is
+        # seen by the next build, not a day later.
+        CacheBehaviors:
+          - PathPattern: "*maven-metadata.xml*"
+            TargetOriginId: bucket
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+
+  RecordIPv4:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneName: !Ref HostedZoneName
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        # The hosted zone of every CloudFront distribution.
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  RecordIPv6:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneName: !Ref HostedZoneName
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  # GitHub Actions signs in to AWS with a short-lived OIDC token: no access
+  # key is stored anywhere. One provider per account.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # FFmpeg programs, from the release job of ffmpeg-build.
+  FfmpegBuildPublisher:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: maven-repository-ffmpeg-build
+      Description: Publishes dev.gabion:ffmpeg-* from the main branch of ffmpeg-build
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}/ffmpeg-build:ref:refs/heads/main"
+      Policies:
+        - PolicyName: publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "${Bucket.Arn}/dev/gabion/ffmpeg-*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Bucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: dev/gabion/ffmpeg-*
+
+  # The node protocol library, from the library workflow of asterisk-controller.
+  NodeProtocolPublisher:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: maven-repository-asterisk-controller
+      Description: Publishes dev.gabion:node-protocol from the main branch of asterisk-controller
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}/asterisk-controller:ref:refs/heads/main"
+      Policies:
+        - PolicyName: publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "${Bucket.Arn}/dev/gabion/node-protocol/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Bucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: dev/gabion/node-protocol/*
+
+Outputs:
+  RepositoryUrl:
+    Description: Address builds take dev.gabion libraries from
+    Value: !Sub "https://${DomainName}/"
+  BucketName:
+    Value: !Ref Bucket
+  DistributionId:
+    Value: !Ref Distribution
+  FfmpegBuildPublisherRole:
+    Description: Role the release job of ffmpeg-build assumes
+    Value: !GetAtt FfmpegBuildPublisher.Arn
+  NodeProtocolPublisherRole:
+    Description: Role the library workflow of asterisk-controller assumes
+    Value: !GetAtt NodeProtocolPublisher.Arn
