@@ -1,0 +1,10 @@
+# deployment.yaml
+#
+# CloudFormation Git sync keeps the stack of template.yaml equal to the main
+# branch: a commit that changes the template or this file updates the stack.
+
+template-file-path: template.yaml
+parameters:
+  HostedZoneId: Z04487583ODW1S3BWBIZ4
+tags:
+  repository: gabion-dev/maven-repository

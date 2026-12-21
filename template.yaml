@@ -3,8 +3,11 @@
 # The Maven repository Gabion applications take dev.gabion libraries from:
 # a private S3 bucket served at https://<DomainName>/ by CloudFront, and the
 # roles through which the release workflows of the repositories that build
-# those libraries publish into it. Create the stack in us-east-1: CloudFront
-# takes certificates from that region only.
+# those libraries publish into it. The stack lives in us-east-1, where
+# CloudFront takes its certificate from, and is kept equal to the main branch
+# of this repository by CloudFormation Git sync (deployment.yaml names this
+# file and the parameters); it is created and changed with the service role
+# of bootstrap.yaml, whose permissions boundary every role here carries.
 #
 # What the bucket guarantees, by its own policy and not by the discipline of
 # whoever publishes:
@@ -32,15 +35,9 @@ Parameters:
     Type: String
     Default: maven.gabion.dev
     Description: Host name the repository is served at
-  HostedZoneName:
-    Type: String
-    Default: gabion.dev.
-    Description: Route 53 hosted zone the host name lives in, with the trailing dot
-  CertificateArn:
-    Type: String
-    AllowedPattern: "arn:aws:acm:us-east-1:[0-9]{12}:certificate/.+"
-    ConstraintDescription: an ACM certificate in us-east-1 that covers DomainName
-    Description: ACM certificate in us-east-1 covering DomainName (for example *.gabion.dev)
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: Route 53 hosted zone the host name lives in
   BucketName:
     Type: String
     Default: gabion-maven-repository
@@ -51,6 +48,17 @@ Parameters:
     Description: GitHub organization of the repositories allowed to publish
 
 Resources:
+  # The certificate of the host name, validated by a DNS record that
+  # CloudFormation writes into the zone and that ACM keeps renewing.
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref DomainName
+          HostedZoneId: !Ref HostedZoneId
+
   Bucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -165,7 +173,7 @@ Resources:
         Aliases:
           - !Ref DomainName
         ViewerCertificate:
-          AcmCertificateArn: !Ref CertificateArn
+          AcmCertificateArn: !Ref Certificate
           SslSupportMethod: sni-only
           MinimumProtocolVersion: TLSv1.2_2021
         HttpVersion: http2and3
@@ -201,7 +209,7 @@ Resources:
   RecordIPv4:
     Type: AWS::Route53::RecordSet
     Properties:
-      HostedZoneName: !Ref HostedZoneName
+      HostedZoneId: !Ref HostedZoneId
       Name: !Ref DomainName
       Type: A
       AliasTarget:
@@ -212,7 +220,7 @@ Resources:
   RecordIPv6:
     Type: AWS::Route53::RecordSet
     Properties:
-      HostedZoneName: !Ref HostedZoneName
+      HostedZoneId: !Ref HostedZoneId
       Name: !Ref DomainName
       Type: AAAA
       AliasTarget:
@@ -232,8 +240,9 @@ Resources:
   FfmpegBuildPublisher:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: maven-repository-ffmpeg-build
+      RoleName: maven-repository-publisher-ffmpeg-build
       Description: Publishes dev.gabion:ffmpeg-* from the main branch of ffmpeg-build
+      PermissionsBoundary: !ImportValue maven-repository-publisher-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -266,8 +275,9 @@ Resources:
   NodeProtocolPublisher:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: maven-repository-asterisk-controller
+      RoleName: maven-repository-publisher-asterisk-controller
       Description: Publishes dev.gabion:node-protocol from the main branch of asterisk-controller
+      PermissionsBoundary: !ImportValue maven-repository-publisher-boundary
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:

@@ -1,0 +1,214 @@
+# bootstrap.yaml
+#
+# What has to exist before the repository's own stack (template.yaml) can be
+# kept by CloudFormation Git sync. Created once, from the console, in
+# us-east-1; changed the same way, which is rare.
+#
+#   - the role Git sync works under: it reads this repository through the
+#     CodeConnections connection and turns a commit on main into a change
+#     set, and may hand the stack nothing but the service role below;
+#   - the service role the stack is created and changed with: it may touch
+#     the repository's bucket, CloudFront, the certificate, records of the
+#     one hosted zone, GitHub's OIDC provider and the publishing roles, and
+#     a publishing role only with the permissions boundary below. A commit
+#     to main therefore changes the repository and nothing else in the
+#     account;
+#   - the permissions boundary of every publishing role: whatever its own
+#     policy says, a publishing role can read and write the repository's
+#     files and nothing more.
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Roles that let CloudFormation Git sync keep the Maven repository stack
+
+Parameters:
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: Route 53 hosted zone the repository's host name lives in
+  BucketName:
+    Type: String
+    Default: gabion-maven-repository
+    Description: Name of the S3 bucket that holds the repository (as in template.yaml)
+
+Resources:
+  PublisherBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: maven-repository-publisher-boundary
+      Description: The most a publishing role of the Maven repository may do
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}/dev/gabion/*"
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}"
+
+  StackRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: maven-repository-cloudformation
+      Description: CloudFormation creates and changes the Maven repository stack with this role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: maven-repository-stack
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Bucket
+                Effect: Allow
+                Action: "s3:*"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::${BucketName}"
+                  - !Sub "arn:${AWS::Partition}:s3:::${BucketName}/*"
+              - Sid: Distribution
+                Effect: Allow
+                Action: "cloudfront:*"
+                Resource: "*"
+              - Sid: Certificate
+                Effect: Allow
+                Action:
+                  - acm:RequestCertificate
+                  - acm:DescribeCertificate
+                  - acm:ListCertificates
+                  - acm:DeleteCertificate
+                  - acm:AddTagsToCertificate
+                  - acm:RemoveTagsFromCertificate
+                  - acm:ListTagsForCertificate
+                Resource: "*"
+              - Sid: Records
+                Effect: Allow
+                Action:
+                  - route53:ChangeResourceRecordSets
+                  - route53:ListResourceRecordSets
+                  - route53:GetHostedZone
+                Resource: !Sub "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}"
+              - Sid: RecordChanges
+                Effect: Allow
+                Action:
+                  - route53:GetChange
+                  - route53:ListHostedZones
+                  - route53:ListHostedZonesByName
+                Resource: "*"
+              - Sid: GitHubOidcProvider
+                Effect: Allow
+                Action:
+                  - iam:CreateOpenIDConnectProvider
+                  - iam:GetOpenIDConnectProvider
+                  - iam:DeleteOpenIDConnectProvider
+                  - iam:TagOpenIDConnectProvider
+                  - iam:UntagOpenIDConnectProvider
+                  - iam:ListOpenIDConnectProviderTags
+                  - iam:UpdateOpenIDConnectProviderThumbprint
+                  - iam:AddClientIDToOpenIDConnectProvider
+                  - iam:RemoveClientIDFromOpenIDConnectProvider
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+              # A publishing role is created, and given a policy, only with
+              # the boundary: whatever a commit writes into its policy, the
+              # role cannot do more than the boundary allows.
+              - Sid: PublishingRolesUnderTheBoundary
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/maven-repository-publisher-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref PublisherBoundary
+              - Sid: PublishingRoles
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRoleTags
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:DeleteRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/maven-repository-publisher-*"
+
+  GitSyncRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: maven-repository-git-sync
+      Description: CloudFormation Git sync keeps the Maven repository stack equal to the main branch
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.sync.codeconnections.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: maven-repository-git-sync
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SyncToCloudFormation
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:ListChangeSets
+                  - cloudformation:ListStacks
+                  - cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: PolicyForManagedRules
+                Effect: Allow
+                Action:
+                  - events:PutRule
+                  - events:PutTargets
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    events:ManagedBy: cloudformation.sync.codeconnections.amazonaws.com
+              - Sid: PolicyForDescribingRule
+                Effect: Allow
+                Action: events:DescribeRule
+                Resource: "*"
+              - Sid: TheStackRoleOnly
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt StackRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+
+Outputs:
+  PublisherBoundary:
+    Description: Permissions boundary of every publishing role
+    Value: !Ref PublisherBoundary
+    Export:
+      Name: maven-repository-publisher-boundary
+  StackRole:
+    Description: Service role of the Maven repository stack
+    Value: !GetAtt StackRole.Arn
+  GitSyncRole:
+    Description: Role of CloudFormation Git sync for the Maven repository stack
+    Value: !GetAtt GitSyncRole.Arn

@@ -44,17 +44,33 @@ These hold by the bucket's own policy, whoever publishes:
 
 ## The infrastructure
 
-`template.yaml` creates, in one stack:
+Two CloudFormation templates, both in `us-east-1`, where CloudFront takes
+its certificate from.
+
+[`template.yaml`](template.yaml) is the repository itself:
 
 - a private S3 bucket with versioning, readable only through CloudFront;
-- a CloudFront distribution at the repository's host name; released files
-  are cached, the version lists are not, so a new version is visible to the
-  next build;
+- a CloudFront distribution at the repository's host name, with its own
+  certificate validated in DNS; released files are cached, the version lists
+  are not, so a new version is visible to the next build;
 - the `A` and `AAAA` records of the host name in Route 53;
 - GitHub's OIDC provider and one publishing role per repository that
   releases libraries here.
 
-The stack is created in `us-east-1`, the region CloudFront takes
-certificates from. Its parameters are the host name, the Route 53 zone, the
-ACM certificate covering the host name, the bucket name and the GitHub
-organization; all but the certificate have defaults.
+Its stack follows the `main` branch of this repository: CloudFormation Git
+sync applies every commit that changes the template or
+[`deployment.yaml`](deployment.yaml), which names the template and its
+parameters.
+
+[`bootstrap.yaml`](bootstrap.yaml) is what that needs, created once from the
+console:
+
+- the role Git sync works under, which may hand the stack only the service
+  role below;
+- the service role the stack is created and changed with: the repository's
+  bucket, the records of one hosted zone, GitHub's OIDC provider and the
+  publishing roles, and besides them CloudFront distributions and ACM
+  certificates; no other service;
+- the permissions boundary every publishing role is created with: whatever
+  a commit writes into a publishing role, it cannot do more than read and
+  write the repository's files.
