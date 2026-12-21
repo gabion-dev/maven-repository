@@ -27,6 +27,43 @@ The layout is the standard Maven one, for example
 `https://maven.gabion.dev/dev/gabion/<artifact>/<version>/<artifact>-<version>.jar`,
 with `maven-metadata.xml` listing the versions of each library.
 
+## Publishing
+
+A repository that builds `dev.gabion` libraries publishes from the release
+workflow of its `main` branch, with the action in [`publish/`](publish/):
+the build lays its versions out in a directory as for any Maven repository,
+and the action uploads them.
+
+```yaml
+permissions:
+  id-token: write
+steps:
+  - uses: gabion-dev/maven-repository/publish@v1
+    with:
+      directory: build/repository
+      role: maven-repository-publisher-<repository>
+```
+
+The action signs in with the repository's publishing role and runs
+[`publish/publish.py`](publish/publish.py), which:
+
+- first asks the bucket to take a write without its condition and a
+  deletion, and publishes nothing unless both are refused;
+- writes every file once; a file already there with the same bytes is
+  passed over, so a release that stopped half-way is run again, and one
+  with other bytes stops the release: a changed library is a new version;
+- gives every file but a signature its MD5, SHA-1, SHA-256 and SHA-512
+  checksums, and checks those the layout carries;
+- writes each version list last, merged with the copy in the bucket and only
+  over it.
+
+`python3 publish/publish.py --dry-run <directory>` says what would be
+published. The checks of the script run against a bucket in memory under the
+same policy: `python3 -m unittest discover --start-directory publish`.
+
+A new publishing repository is a new role in `template.yaml`, limited to the
+paths of its libraries.
+
 ## What the repository guarantees
 
 These hold by the bucket's own policy, whoever publishes:

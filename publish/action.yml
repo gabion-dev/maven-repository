@@ -1,0 +1,46 @@
+# publish/action.yml
+#
+# Publishes a Maven layout to https://maven.gabion.dev/ from the release
+# workflow of a repository that builds dev.gabion libraries:
+#
+#   permissions:
+#     id-token: write
+#   steps:
+#     - uses: gabion-dev/maven-repository/publish@v1
+#       with:
+#         directory: build/repository
+#         role: maven-repository-publisher-<repository>
+#
+# The job signs in to AWS with GitHub's OIDC token as the publishing role of
+# its repository (template.yaml), which is taken only from the main branch
+# of that repository and may write only that repository's libraries. Then
+# publish.py writes every file once and the version lists last; what it
+# holds to and why is said at its top.
+
+name: Publish to maven.gabion.dev
+description: Publishes a Maven layout to the repository of dev.gabion libraries
+
+inputs:
+  directory:
+    description: The directory the build laid the Maven layout out in (<group>/<artifact>/<version>/…)
+    required: true
+  role:
+    description: The name of the publishing role of the calling repository (maven-repository-publisher-…)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Sign in to AWS as the publishing role
+      uses: aws-actions/configure-aws-credentials@v6
+      with:
+        # The account and the region of the repository's stack.
+        role-to-assume: arn:aws:iam::770502888809:role/${{ inputs.role }}
+        aws-region: us-east-1
+        role-session-name: ${{ github.event.repository.name }}-${{ github.run_id }}
+
+    - name: Publish
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+      run: python3 "${GITHUB_ACTION_PATH}/publish.py" --bucket gabion-maven-repository "${DIRECTORY}"

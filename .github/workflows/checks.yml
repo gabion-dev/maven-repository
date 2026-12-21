@@ -1,0 +1,25 @@
+# .github/workflows/checks.yml
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # The publishing script against a bucket in memory that holds what the
+  # bucket's policy holds: every file written once, the version lists only
+  # over the copy read, nothing deleted.
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The publishing script
+        run: python3 -m unittest discover --start-directory publish --verbose
