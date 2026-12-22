@@ -25,7 +25,10 @@
 #
 # A release workflow signs in with GitHub's OIDC token, not a stored key, and
 # only when it runs from the main branch of its repository; its role may
-# write only under the paths of its own libraries.
+# write only under the paths of its own libraries. The repository is named in
+# the token by its owner's and its own ID as well as by name (GitHub's
+# immutable subject claims), so a repository that takes over a deleted or
+# renamed name is not the one trusted here.
 
 AWSTemplateFormatVersion: "2010-09-09"
 Description: Maven repository for dev.gabion libraries, served by CloudFront
@@ -46,6 +49,18 @@ Parameters:
     Type: String
     Default: gabion-dev
     Description: GitHub organization of the repositories allowed to publish
+  GitHubOrganizationId:
+    Type: String
+    Default: "338027057"
+    Description: ID of that organization, as GitHub's OIDC token names it
+  FfmpegBuildRepositoryId:
+    Type: String
+    Default: "1504885840"
+    Description: ID of the ffmpeg-build repository, as GitHub's OIDC token names it
+  AsteriskControllerRepositoryId:
+    Type: String
+    Default: "1406906540"
+    Description: ID of the asterisk-controller repository, as GitHub's OIDC token names it
 
 Resources:
   # The certificate of the host name, validated by a DNS record that
@@ -253,7 +268,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}/ffmpeg-build:ref:refs/heads/main"
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}@${GitHubOrganizationId}/ffmpeg-build@${FfmpegBuildRepositoryId}:ref:refs/heads/main"
       Policies:
         - PolicyName: publish
           PolicyDocument:
@@ -288,7 +303,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}/asterisk-controller:ref:refs/heads/main"
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrganization}@${GitHubOrganizationId}/asterisk-controller@${AsteriskControllerRepositoryId}:ref:refs/heads/main"
       Policies:
         - PolicyName: publish
           PolicyDocument:

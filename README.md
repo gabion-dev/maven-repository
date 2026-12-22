@@ -62,7 +62,10 @@ published. The checks of the script run against a bucket in memory under the
 same policy: `python3 -m unittest discover --start-directory publish`.
 
 A new publishing repository is a new role in `template.yaml`, limited to the
-paths of its libraries.
+paths of its libraries, trusting the subject GitHub's token gives that
+repository: `repo:<owner>@<owner id>/<repository>@<repository id>:ref:refs/heads/main`
+(the API `repos/<owner>/<repository>/actions/oidc/customization/sub` gives the
+prefix).
 
 ## What the repository guarantees
 
@@ -78,6 +81,9 @@ These hold by the bucket's own policy, whoever publishes:
 - **Only our release workflows publish,** each only its own libraries, and
   only when it runs from the `main` branch of its repository. They sign in
   with GitHub's short-lived OIDC token; no access key is stored anywhere.
+  The token names the repository by its owner's and its own ID as well as by
+  name, and so does the role's trust: a repository that takes over a deleted
+  or renamed name is not trusted.
 
 ## The infrastructure
 
